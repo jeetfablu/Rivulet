@@ -64,15 +64,26 @@ jobs:
       TAG: ${{ needs.check.outputs.tag }}
     steps:
       - name: Checkout upstream at the release tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (same pin as upstream)
         with:
           repository: ${{ env.UPSTREAM }}
           ref: ${{ needs.check.outputs.tag }}
 
       - name: Select the pinned Xcode
         run: |
-          VERSION="$(cat .xcode-version)"
-          sudo xcode-select -s "/Applications/Xcode_$VERSION.app/Contents/Developer"
+          # Newer tags pin Xcode in .xcode-version; older ones pin it in codemagic.yaml.
+          if [ -f .xcode-version ]; then
+            VERSION="$(tr -d '[:space:]' < .xcode-version)"
+          elif [ -f codemagic.yaml ]; then
+            VERSION="$(grep -m1 -E '^\s*xcode:' codemagic.yaml | sed -E 's/.*xcode:[[:space:]]*"?([0-9.]+)"?.*/\1/')"
+          fi
+          echo "Pinned Xcode: ${VERSION:-none found}"
+          if [ -n "$VERSION" ] && [ -d "/Applications/Xcode_$VERSION.app" ]; then
+            sudo xcode-select -s "/Applications/Xcode_$VERSION.app/Contents/Developer"
+          else
+            echo "::warning::Xcode ${VERSION:-?} not on this runner; using the runner's default. Installed:"
+            ls -d /Applications/Xcode*.app
+          fi
           xcodebuild -version
 
       - name: Turn on the self-build options
