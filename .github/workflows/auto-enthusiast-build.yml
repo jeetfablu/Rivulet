@@ -1,0 +1,119 @@
+name: Auto Build (FEL + Height Audio)
+
+# Lives in YOUR fork of l984-451/Rivulet, at .github/workflows/auto-enthusiast-build.yml.
+# Every few hours it checks upstream's latest release. When there is one it hasn't
+# built yet, it checks out that exact upstream tag, turns on the self-build options,
+# builds an unsigned tvOS IPA, and publishes it as a release in this fork.
+#
+# Stable download link for the newest build:
+#   https://github.com/<you>/Rivulet/releases/latest/download/Rivulet-enthusiast.ipa
+
+on:
+  schedule:
+    - cron: "17 */4 * * *"   # every 4 hours, at :17
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild even if this version was already built
+        type: boolean
+        default: false
+
+env:
+  UPSTREAM: l984-451/Rivulet
+  # Options passed to Scripts/enthusiast-build.py. Edit to taste.
+  BUILD_FLAGS: --fel --height-audio
+  ASSET_NAME: Rivulet-enthusiast.ipa
+
+concurrency:
+  group: auto-enthusiast-build
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - name: Compare upstream's latest release with ours
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          TAG="$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)"
+          echo "Upstream latest: $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ "$FORCE" != "true" ] && gh release view "ipa-$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Already built ipa-$TAG, nothing to do."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - name: Checkout upstream at the release tag
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM }}
+          ref: ${{ needs.check.outputs.tag }}
+
+      - name: Select the pinned Xcode
+        run: |
+          VERSION="$(cat .xcode-version)"
+          sudo xcode-select -s "/Applications/Xcode_$VERSION.app/Contents/Developer"
+          xcodebuild -version
+
+      - name: Turn on the self-build options
+        env:
+          TMDB_KEY: ${{ secrets.TMDB_KEY }}
+        run: |
+          # shellcheck disable=SC2086
+          if [ -n "$TMDB_KEY" ]; then
+            python3 Scripts/enthusiast-build.py $BUILD_FLAGS --tmdb-key "$TMDB_KEY"
+          else
+            python3 Scripts/enthusiast-build.py $BUILD_FLAGS
+          fi
+          cp RivuletCore/Config/Secrets.swift.template RivuletCore/Config/Secrets.swift
+
+      # No -onlyUsePackageVersionsFromResolvedFile: height audio adds LibTrueHD,
+      # which the committed Package.resolved doesn't list.
+      - name: Build Rivulet (Release, Apple TV, unsigned)
+        run: |
+          xcodebuild \
+            -project Rivulet.xcodeproj \
+            -scheme "Rivulet" \
+            -configuration Release \
+            -destination 'generic/platform=tvOS' \
+            -derivedDataPath build \
+            -quiet \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package the IPA
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-appletvos/Rivulet.app Payload/
+          zip -qry "$ASSET_NAME" Payload
+
+      - name: Publish a release in this fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete "ipa-$TAG" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "ipa-$TAG" "$ASSET_NAME" \
+            -R "$GITHUB_REPOSITORY" \
+            --title "Rivulet $TAG (self-build: $BUILD_FLAGS)" \
+            --notes "Unsigned tvOS build of upstream [$TAG](https://github.com/$UPSTREAM/releases/tag/$TAG) with \`$BUILD_FLAGS\`. Personal use only; do not share a build that contains a TMDB key." \
+            --latest
