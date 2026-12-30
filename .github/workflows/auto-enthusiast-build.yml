@@ -105,6 +105,28 @@ jobs:
           fi
           cp RivuletCore/Config/Secrets.swift.template RivuletCore/Config/Secrets.swift
 
+      # Local tweak to the Skip button. Upstream shows it 5 s before a marker and fades it
+      # 8 s after it appears. Tune with repo variables SKIP_LEAD_IN / SKIP_FADE (seconds).
+      - name: Patch Skip button timing
+        env:
+          LEAD_IN: ${{ vars.SKIP_LEAD_IN || '0' }}
+          FADE: ${{ vars.SKIP_FADE || '20' }}
+        run: |
+          VM=Rivulet/Views/Player/UniversalPlayerViewModel.swift
+          MODE=RivuletCore/Playback/MarkerSkipMode.swift
+          if grep -q 'markerPreviewTime: TimeInterval = ' "$VM"; then
+            perl -pi -e "s/(markerPreviewTime: TimeInterval = )[0-9.]+/\${1}$LEAD_IN.0/" "$VM"
+          else
+            echo "::warning::markerPreviewTime not found; Skip lead-in left as upstream"
+          fi
+          if grep -q 'buttonFadeDelay: Duration = .seconds(' "$MODE"; then
+            perl -pi -e "s/(buttonFadeDelay: Duration = \.seconds\()[0-9]+/\${1}$FADE/" "$MODE"
+          else
+            echo "::warning::buttonFadeDelay not found; Skip fade left as upstream"
+          fi
+          grep -n 'markerPreviewTime: TimeInterval' "$VM"
+          grep -n 'buttonFadeDelay: Duration' "$MODE"
+
       # No -onlyUsePackageVersionsFromResolvedFile: height audio adds LibTrueHD,
       # which the committed Package.resolved doesn't list.
       - name: Build Rivulet (Release, Apple TV, unsigned)
